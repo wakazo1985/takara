@@ -1,0 +1,74 @@
+name: Loto7 verification
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare both live sources and embedded historical hash
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, hashlib
+          urls = [
+              'https://raw.githubusercontent.com/tk030-lotto/lotto-data-hub/main/data/loto7.json',
+              'https://raw.githubusercontent.com/RedLord-web/minanoloto-data/main/loto7.json'
+          ]
+          def load(url):
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data=json.load(response)
+              rows=sorted(data if isinstance(data,list) else data['data'],key=lambda r:r['round'])
+              assert len(rows)>=705
+              for i,r in enumerate(rows,1):
+                  assert r['round']==i
+                  assert len(r['numbers'])==len(set(r['numbers']))==7
+                  assert all(type(n) is int and 1<=n<=37 for n in r['numbers'])
+              return [(r['round'],r['date'],sorted(r['numbers'])) for r in rows]
+          a,b=map(load,urls)
+          assert a==b, 'Live sources differ'
+          chars='0123456789abcdefghijklmnopqrstuvwxyzA'
+          encoded=''.join(chars[n-1] for _,_,nums in a[:705] for n in nums)
+          h=14695981039346656037
+          for c in encoded:
+              h=((h^ord(c))*1099511628211)&((1<<64)-1)
+          assert f'{h:016x}'=='99b3bcb39a7202af', 'Historical baseline differs'
+          print(f'PASS: {len(a)} draws; historical baseline 705 verified')
+          PY
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify source archive and unpack
+        run: |
+          set -euo pipefail
+          if [ -f loto7_chrome_extension_v14.zip ]; then
+            echo '53fa870224abd4d5c480f13cf98e821e82cd2db90b6d148205accf1f28150868  loto7_chrome_extension_v14.zip' | sha256sum -c -
+            unzip -q loto7_chrome_extension_v14.zip -d unpacked
+            mv unpacked/loto7_chrome_extension_v14 extension
+          fi
+          test -f extension/manifest.json
+          test -f extension/worker.js
+          test -f extension/engine.js
+          test -f extension/local-ai.js
+      - name: Check JavaScript syntax
+        run: |
+          for f in extension/*.js; do node --check "$f"; done
+      - name: Recalculate historical forecasts
+        run: node ci/test-engine.cjs
+      - name: Package verified extension
+        run: |
+          cd extension
+          zip -r ../loto7-extension.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loto7-extension
+          path: loto7-extension.zip
